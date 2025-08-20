@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ブロック崩し</title>
+<style>
+:root { --bg: #0b0f14; --fg: #e6edf3; --accent: #5cc8ff; --brick1:#ff6b6b; --brick2:#ffd166; --brick3:#6ef3a2; --brick4:#a78bfa; }
+body { background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }
+#wrap { width:min(92vw, 900px); }
+h1 { font-size: clamp(18px, 2.6vw, 24px); text-align:center; margin:0 0 10px; }
+.toolbar { display:flex; gap:8px; align-items:center; justify-content:center; margin-bottom:8px; flex-wrap:wrap; }
+button, select { background:#1a2230; color:var(--fg); border:1px solid #2b3546; border-radius:8px; padding:8px 12px; cursor:pointer; }
+button:hover { border-color:#3a4a63; }
+#scoreboard { text-align:center; margin:6px 0 12px; font-variant-numeric: tabular-nums; }
+canvas { display:block; width:100%; height:auto; background: #0f1621; border:1px solid #233046; border-radius:12px; box-shadow: 0 8px 24px rgba(0,0,0,.35) inset, 0 6px 18px rgba(0,0,0,.3); }
+.help { text-align:center; opacity:.8; font-size:14px; margin-top:8px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>ブロック崩し</h1>
+  <div class="toolbar">
+    <button id="startBtn">スタート/リセット</button>
+    <button id="pauseBtn">一時停止</button>
+    <label>難易度:
+      <select id="difficulty">
+        <option value="easy">かんたん</option>
+        <option value="normal" selected>ふつう</option>
+        <option value="hard">むずかしい</option>
+      </select>
+    </label>
+  </div>
+  <div id="scoreboard">スコア: <span id="score">0</span>　ライフ: <span id="lives">3</span>　レベル: <span id="level">1</span></div>
+  <canvas id="game" width="800" height="600"></canvas>
+  <div class="help">操作: ← → キー または マウス移動／タップ・ドラッグ（スペースで一時停止）</div>
+</div>
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  const scoreEl = document.getElementById('score');
+  const livesEl = document.getElementById('lives');
+  const levelEl = document.getElementById('level');
+  const startBtn = document.getElementById('startBtn');
+  const pauseBtn = document.getElementById('pauseBtn');
+  const diffSel = document.getElementById('difficulty');
+
+  const state = {
+    running: false,
+    paused: false,
+    level: 1,
+    score: 0,
+    lives: 3,
+    bricks: [],
+    paddle: { w: 120, h: 16, x: canvas.width/2 - 60, y: canvas.height - 28, speed: 8 },
+    ball: { x: canvas.width/2, y: canvas.height - 50, r: 8, speed: 5, dx: 3.5, dy: -3.5 },
+    keys: { left:false, right:false },
+    mouseX: null,
+    difficulty: 'normal'
+  };
+
+  function clamp(v,min,max){ return Math.max(min, Math.min(max, v)); }
+
+  function resetBallAndPaddle(launchUp = true) {
+    state.paddle.x = canvas.width/2 - state.paddle.w/2;
+    state.ball.x = canvas.width/2;
+    state.ball.y = canvas.height - 50;
+    const speed = state.ball.speed;
+    // ランダムな角度で発射（垂直すぎないよう調整）
+    let angle = (Math.random() * 0.6 + 0.2) * Math.PI; // 約36°〜144°
+    if (!launchUp) angle = -angle;
+    let dx = Math.cos(angle) * speed;
+    let dy = -Math.abs(Math.sin(angle) * speed);
+    if (!launchUp) dy = Math.abs(dy);
+    if (Math.abs(dx) < 1.5) dx = 1.5 * Math.sign(dx || 1);
+    state.ball.dx = dx;
+    state.ball.dy = dy;
+  }
+
+  function initLevel(level=1) {
+    const diff = state.difficulty;
+    let rows = 5 + Math.min(level-1, 5);
+    let cols = 10;
+    let brickHp = diff === 'easy' ? 1 : diff === 'normal' ? 1 : 2;
+    let speedScale = diff === 'easy' ? 0.9 : diff === 'normal' ? 1 : 1.12;
+    state.ball.speed = 4.5 * speedScale + Math.min(level-1, 5)*0.35;
+    state.paddle.w = diff === 'easy' ? 140 : diff === 'normal' ? 120 : 100;
+    state.paddle.speed = diff === 'hard' ? 9 : 8;
+    const brickW = (canvas.width - 80) / cols;
+    const brickH = 24;
+    const offsetX = 40;
+    const offsetY = 60;
+    const gap = 4;
+
+    state.bricks = [];
+    for (let r=0; r<rows; r++) {
+      for (let c=0; c<cols; c++) {
+        const x = offsetX + c * brickW;
+        const y = offsetY + r * (brickH + gap);
+        const hp = brickHp + (r>>1);
+        state.bricks.push({ x, y, w: brickW - gap, h: brickH, hp, alive: true, color: colorForHp(hp) });
+      }
+    }
+    resetBallAndPaddle(true);
+    updateHUD();
+  }
+
+  function colorForHp(hp) {
+    if (hp >= 4) return '#a78bfa';
+    if (hp === 3) return '#6ef3a2';
+    if (hp === 2) return '#ffd166';
+    return '#ff6b6b';
+  }
+
+  function updateHUD() {
+    scoreEl.textContent = state.score;
+    livesEl.textContent = state.lives;
+    levelEl.textContent = state.level;
+  }
+
+  function startGame() {
+    // 既存ループがあれば止める
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = null;
+    lastTime = 0;
+
+    state.score = 0;
+    state.lives = 3;
+    state.level = 1;
+    state.running = true;
+    state.paused = false;
+    initLevel(1);
+    loop();
+  }
+
+  function nextLevel() {
+    state.level++;
+    initLevel(state.level);
+  }
+
+  function loseLife() {
+    state.lives--;
+    updateHUD();
+    if (state.lives <= 0) {
+      gameOver();
+    } else {
+      resetBallAndPaddle(true);
+      state.paused = true;
+      setTimeout(() => { state.paused = false; lastTime = 0; loop(); }, 700);
+    }
+  }
+
+  function gameOver() {
+    state.running = false;
+    state.paused = false;
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = null;
+    draw();
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = '#e6edf3';
+    ctx.font = 'bold 48px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('ゲームオーバー', canvas.width/2, canvas.height/2 - 10);
+    ctx.font = '24px system-ui, sans-serif';
+    ctx.fillText(`スコア: ${state.score}  レベル: ${state.level}`, canvas.width/2, canvas.height/2 + 28);
+    ctx.font = '18px system-ui, sans-serif';
+    ctx.fillText('スタート/リセットで再開', canvas.width/2, canvas.height/2 + 60);
+    ctx.restore();
+  }
+
+  function togglePause() {
+    if (!state.running) return;
+    state.paused = !state.paused;
+    if (state.paused) {
+      drawPauseOverlay();
+    } else {
+      lastTime = 0;
+      loop();
+    }
+  }
+
+  function drawPauseOverlay() {
+    draw();
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = '#e6edf3';
+    ctx.font = 'bold 42px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('一時停止', canvas.width/2, canvas.height/2);
+    ctx.restore();
+  }
+
+  // Input
+  document.addEventListener('keydown', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'Left') state.keys.left = true;
+    if (e.key === 'ArrowRight' || e.key === 'Right') state.keys.right = true;
+    if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); togglePause(); }
+  });
+  document.addEventListener('keyup', e => {
+    if (e.key === 'ArrowLeft' || e.key === 'Left') state.keys.left = false;
+    if (e.key === 'ArrowRight' || e.key === 'Right') state.keys.right = false;
+  });
+
+  // Mouse / touch to move paddle
+  function pointerPos(evt) {
+    const rect = canvas.getBoundingClientRect();
+    let clientX;
+    if (evt.touches && evt.touches[0]) clientX = evt.touches[0].clientX;
+    else clientX = evt.clientX;
+    return (clientX - rect.left) * (canvas.width / rect.width);
+  }
+  canvas.addEventListener('mousemove', e => {
+    state.mouseX = pointerPos(e);
+  });
+  canvas.addEventListener('mouseleave', () => { state.mouseX = null; });
+  canvas.addEventListener('touchstart', e => { state.mouseX = pointerPos(e); e.preventDefault(); }, {passive:false});
+  canvas.addEventListener('touchmove', e => { state.mouseX = pointerPos(e); e.preventDefault(); }, {passive:false});
+  canvas.addEventListener('touchend', () => { state.mouseX = null; });
+
+  startBtn.addEventListener('click', () => startGame());
+  pauseBtn.addEventListener('click', () => togglePause());
+  diffSel.addEventListener('change', e => {
+    state.difficulty = e.target.value;
+    if (!state.running) {
+      initLevel(1);
+      draw();
+    }
+  });
+
+  // Physics and drawing
+  let lastTime = 0;
+  let rafId = null;
+  function loop(ts) {
+    if (!state.running || state.paused) return;
+    if (!lastTime) lastTime = ts || performance.now();
+    const now = ts || performance.now();
+    const dt = Math.min(32, now - lastTime); // ms
+    update(dt/16.67);
+    draw();
+    lastTime = now;
+    rafId = requestAnimationFrame(loop);
+  }
+
+  function update(dt) {
+    // Paddle
+    if (state.mouseX !== null) {
+      state.paddle.x = clamp(state.mouseX - state.paddle.w/2, 0, canvas.width - state.paddle.w);
+    } else {
+      if (state.keys.left) state.paddle.x -= state.paddle.speed * dt;
+      if (state.keys.right) state.paddle.x += state.paddle.speed * dt;
+      state.paddle.x = clamp(state.paddle.x, 0, canvas.width - state.paddle.w);
+    }
+
+    // Ball
+    let bx = state.ball.x + state.ball.dx * dt;
+    let by = state.ball.y + state.ball.dy * dt;
+    const r = state.ball.r;
+
+    // Walls
+    if (bx - r < 0) { bx = r; state.ball.dx = Math.abs(state.ball.dx); }
+    if (bx + r > canvas.width) { bx = canvas.width - r; state.ball.dx = -Math.abs(state.ball.dx); }
+    if (by - r < 0) { by = r; state.ball.dy = Math.abs(state.ball.dy); }
+
+    // Paddle collision
+    const p = state.paddle;
+    if (by + r >= p.y && by + r <= p.y + p.h && bx >= p.x && bx <= p.x + p.w && state.ball.dy > 0) {
+      const hit = (bx - (p.x + p.w/2)) / (p.w/2); // -1..1
+      const maxBounce = Math.PI/3; // 60°
+      const speed = Math.hypot(state.ball.dx, state.ball.dy) * 1.005;
+      const angle = -Math.PI/2 + hit * maxBounce;
+      state.ball.dx = Math.cos(angle) * speed;
+      state.ball.dy = Math.sin(angle) * speed;
+      by = p.y - r - 0.5;
+    }
+
+    // Bricks
+    for (let i=0; i<state.bricks.length; i++) {
+      const b = state.bricks[i];
+      if (!b.alive) continue;
+      const nx = clamp(bx, b.x, b.x + b.w);
+      const ny = clamp(by, b.y, b.y + b.h);
+      const dx = bx - nx;
+      const dy = by - ny;
+      if (dx*dx + dy*dy <= r*r) {
+        b.hp--;
+        if (b.hp <= 0) { b.alive = false; state.score += 50; }
+        else { state.score += 20; b.color = colorForHp(b.hp); }
+        // Decide reflection side
+        const overlapLeft = Math.abs((bx + r) - b.x);
+        const overlapRight = Math.abs((b.x + b.w) - (bx - r));
+        const overlapTop = Math.abs((by + r) - b.y);
+        const overlapBottom = Math.abs((b.y + b.h) - (by - r));
+        const minOverlap = Math.min(overlapLeft, overlapRight, overlapTop, overlapBottom);
+        if (minOverlap === overlapLeft) { state.ball.dx = -Math.abs(state.ball.dx); bx = b.x - r - 0.5; }
+        else if (minOverlap === overlapRight) { state.ball.dx = Math.abs(state.ball.dx); bx = b.x + b.w + r + 0.5; }
+        else if (minOverlap === overlapTop) { state.ball.dy = -Math.abs(state.ball.dy); by = b.y - r - 0.5; }
+        else { state.ball.dy = Math.abs(state.ball.dy); by = b.y + b.h + r + 0.5; }
+        updateHUD();
+        break;
+      }
+    }
+
+    // Bottom
+    if (by - r > canvas.height) {
+      loseLife();
+      return;
+    }
+
+    state.ball.x = bx;
+    state.ball.y = by;
+
+    // Level clear
+    if (state.bricks.every(b => !b.alive)) {
+      nextLevel();
+    }
+  }
+
+  function draw() {
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // Background grid
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255,255,255,0.05)';
+    ctx.lineWidth = 1;
+    for (let y=0; y<canvas.height; y+=40) {
+      ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(canvas.width,y); ctx.stroke();
+    }
+    for (let x=0; x<canvas.width; x+=40) {
+      ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,canvas.height); ctx.stroke();
+    }
+    ctx.restore();
+
+    // Bricks
+    for (const b of state.bricks) {
+      if (!b.alive) continue;
+      ctx.fillStyle = b.color;
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.fillStyle = 'rgba(255,255,255,0.15)';
+      ctx.fillRect(b.x, b.y, b.w, 5);
+    }
+
+    // Paddle
+    const p = state.paddle;
+    const grd = ctx.createLinearGradient(p.x, p.y, p.x, p.y+p.h);
+    grd.addColorStop(0, '#5cc8ff');
+    grd.addColorStop(1, '#2d81b7');
+    ctx.fillStyle = grd;
+    ctx.fillRect(p.x, p.y, p.w, p.h);
+    ctx.strokeStyle = 'rgba(255,255,255,0.25)';
+    ctx.strokeRect(p.x, p.y, p.w, p.h);
+
+    // Ball
+    ctx.beginPath();
+    ctx.arc(state.ball.x, state.ball.y, state.ball.r, 0, Math.PI*2);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+    ctx.stroke();
+
+    // HUD
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.font = '16px system-ui, sans-serif';
+    ctx.fillText(`SCORE ${state.score}`, 12, 22);
+    ctx.fillText(`LIVES ${state.lives}`, canvas.width - 110, 22);
+  }
+
+  // 初期表示
+  initLevel(1);
+  draw();
+})();
+</script>
+</body>
+</html>
